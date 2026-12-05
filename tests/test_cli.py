@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from click.testing import CliRunner
 
 from lutron_cli import config as config_module
+from lutron_cli import main
 from lutron_cli.main import cli
 
 EXPECTED_COMMANDS = {
@@ -43,8 +48,43 @@ EXPECTED_COMMANDS = {
 def test_help_lists_every_command() -> None:
     result = CliRunner().invoke(cli, ["--help"])
     assert result.exit_code == 0
-    for command in EXPECTED_COMMANDS:
-        assert command in result.output, f"missing {command!r} in --help output"
+    commands = set(re.findall(r"^  (\S+)\s", result.output.split("Commands:\n")[1], re.M))
+    assert EXPECTED_COMMANDS <= commands
+
+
+@pytest.mark.parametrize("command", sorted(EXPECTED_COMMANDS))
+def test_help_detects_removed_command(monkeypatch, command):
+    monkeypatch.delitem(cli.commands, command)
+    with pytest.raises(AssertionError):
+        test_help_lists_every_command()
+
+
+@pytest.mark.parametrize("body", [None, {}, {"Area": None}, {"Area": {"Name": "New room"}}])
+def test_area_rename_rejects_missing_readback(monkeypatch, body):
+    bridge = SimpleNamespace(_request=AsyncMock(side_effect=[
+        SimpleNamespace(Body={"Area": {"Name": "Old room"}}),
+        SimpleNamespace(Body=None),
+        SimpleNamespace(Body=body),
+    ]))
+
+    @asynccontextmanager
+    async def fake_bridge(host):
+        yield bridge
+
+    monkeypatch.setattr(main, "open_bridge", fake_bridge)
+    result = CliRunner().invoke(
+        cli, ["--host", "192.0.2.1", "area", "rename", "5", "New room"]
+    )
+    if body and body.get("Area"):
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == {
+            "area_id": "5", "renamed": True,
+            "before": {"Name": "Old room"}, "after": {"Name": "New room"},
+        }
+    else:
+        assert result.exit_code != 0
+        assert "Area 5 missing from read-back" in result.output
+    assert bridge._request.call_count == 3
 
 
 def test_config_on_empty_dir(

@@ -400,11 +400,13 @@ def area_rename(ctx, area_id, new_name, dry_run):
             await bridge._request("UpdateRequest", href, {"Area": {"Name": new_name}})
             after = await bridge._request("ReadRequest", href)
             after_area = after.Body.get("Area") if after.Body else None
+            if after_area is None:
+                raise click.ClickException(f"Area {area_id} missing from read-back")
             return {
                 "area_id": area_id,
-                "renamed": before_name != (after_area.get("Name") if after_area else None),
+                "renamed": before_name != after_area.get("Name"),
                 "before": {"Name": before_name},
-                "after": {"Name": after_area.get("Name") if after_area else None},
+                "after": {"Name": after_area.get("Name")},
             }
 
     _json(run_async(_rename()))

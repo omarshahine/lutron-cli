@@ -49,11 +49,11 @@ jobs:
           if [ -z "$MSG" ] || [ "$MSG" = "$TAG_NAME" ]; then
             MSG=$(git log -1 --format='%s')
           fi
-          {
-            echo "text<<EOF"
-            echo "$MSG"
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          DELIMITER="CHANGELOG_${RANDOM}_${RANDOM}"
+          while printf '%s\n' "$MSG" | grep -Fxq "$DELIMITER"; do
+            DELIMITER="CHANGELOG_${RANDOM}_${RANDOM}"
+          done
+          printf 'text<<%s\n%s\n%s\n' "$DELIMITER" "$MSG" "$DELIMITER" >> "$GITHUB_OUTPUT"
 
       - name: Sync manifest version to tag (tag is source of truth)
         run: |

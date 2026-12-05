@@ -7,16 +7,36 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if ! command -v jq >/dev/null 2>&1; then
-  echo "error: jq is required (brew install jq / apt-get install jq)" >&2
-  exit 2
-fi
+# Validate before command substitution can strip trailing newlines.
+extract_version() {
+  python3 -c '
+import json
+import sys
+import tomllib
 
-v_pyproject=$(python3 -c 'import tomllib;print(tomllib.loads(open("pyproject.toml","rb").read().decode())["project"]["version"])')
-v_pkg=$(jq -r '.version' openclaw/package.json)
-v_oc_plugin=$(jq -r '.version' openclaw/openclaw.plugin.json)
-v_cc_plugin=$(jq -r '.version' .claude-plugin/plugin.json)
-v_market=$(jq -r '.plugins[0].version' marketplace.json)
+path = sys.argv[1]
+try:
+    with open(path, "rb") as source:
+        data = tomllib.load(source) if path.endswith(".toml") else json.load(source)
+    if path.endswith(".toml"):
+        value = data["project"]["version"]
+    elif path == "marketplace.json":
+        value = data["plugins"][0]["version"]
+    else:
+        value = data["version"]
+    if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
+        raise ValueError("expected exactly one non-empty version string")
+except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+    sys.exit(f"error: {path}: {exc}")
+print(value)
+' "$1"
+}
+
+v_pyproject=$(extract_version pyproject.toml)
+v_pkg=$(extract_version openclaw/package.json)
+v_oc_plugin=$(extract_version openclaw/openclaw.plugin.json)
+v_cc_plugin=$(extract_version .claude-plugin/plugin.json)
+v_market=$(extract_version marketplace.json)
 
 printf "%-36s %s\n" "File" "Version"
 printf "%-36s %s\n" "----" "-------"
