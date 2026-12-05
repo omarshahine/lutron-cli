@@ -52,14 +52,38 @@ jobs:
 
       - name: Update formula
         run: |
+          set -euo pipefail
           cd tap
           FILE="${FORMULA_PATH}"
           NEW_URL="${{ steps.meta.outputs.tarball }}"
           NEW_SHA="${{ steps.meta.outputs.sha256 }}"
 
-          # Replace the archive url and the sha256 that immediately follows it.
-          perl -0pi -e "s{url \"https://github.com/${GITHUB_REPOSITORY//\//\\/}/archive/refs/tags/v[^\"]+\.tar\.gz\"}{url \"$NEW_URL\"}" "$FILE"
-          perl -0pi -e "s{^(\s*)sha256 \"[0-9a-f]{64}\"}{\${1}sha256 \"$NEW_SHA\"}m" "$FILE"
+          # Validate and replace the source URL/checksum pair in one write.
+          export FILE NEW_URL NEW_SHA
+          python3 -c '
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path(os.environ["FILE"])
+          text = path.read_text()
+          repository = re.escape(os.environ["GITHUB_REPOSITORY"])
+          pattern = (
+              r"(?m)^(?P<indent>[ \t]*)url \"https://github.com/" + repository
+              + r"/archive/refs/tags/v[^\"\r\n]+\.tar\.gz\"[ \t]*\n"
+              + r"(?P=indent)sha256 \"[0-9a-f]{64}\""
+          )
+          matches = list(re.finditer(pattern, text))
+          if len(matches) != 1:
+              raise SystemExit(f"Expected one source URL/checksum pair in {path}, got {len(matches)}")
+          match = matches[0]
+          indent = match["indent"]
+          replacement = (
+              indent + "url \"" + os.environ["NEW_URL"] + "\"\n"
+              + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
+          )
+          path.write_text(text[:match.start()] + replacement + text[match.end():])
+          '
 
           echo "----- updated formula head -----"
           grep -nE 'url |sha256 ' "$FILE" | head -4
