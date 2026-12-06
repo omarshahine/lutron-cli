@@ -91,11 +91,22 @@ def test_changelog_delimiter_does_not_collide(tmp_path):
     assert lines[1:-1] == ["EOF"]
 
 
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "",
+        "\n",
+        "  # Source checksum\n",
+        '  version "1"\n',
+        '\n  # Source metadata\n  version "1"\n\n',
+    ],
+)
 @pytest.mark.parametrize("kind", ["valid", "missing", "duplicate"])
-def test_formula_updates_only_matching_source_pair(tmp_path, kind):
+def test_formula_updates_only_matching_source_pair(tmp_path, kind, gap):
     tap = tmp_path / "tap"
     tap.mkdir()
     source = '  url "https://github.com/example/project/archive/refs/tags/v1.tar.gz"\n'
+    source += gap
     source += '  sha256 "' + "a" * 64 + '"\n'
     resource = '  resource "dependency" do\n    url "https://example.invalid/dependency.tar.gz"\n'
     resource += '    sha256 "' + "b" * 64 + '"\n  end\n'
@@ -103,14 +114,17 @@ def test_formula_updates_only_matching_source_pair(tmp_path, kind):
     formula = tap / "formula.rb"
     formula.write_text(original)
     script = workflow_step("publish-homebrew.yml", "Update formula")
-    script = script.replace(
-        "${{ steps.meta.outputs.tarball }}", "https://example.invalid/new.tar.gz"
-    )
-    script = script.replace("${{ steps.meta.outputs.sha256 }}", "c" * 64)
     result = subprocess.run(
         ["bash", "-c", script],
         cwd=tmp_path,
-        env={**os.environ, "FORMULA_PATH": "formula.rb", "GITHUB_REPOSITORY": "example/project"},
+        env={
+            **os.environ,
+            "FORMULA_PATH": "formula.rb",
+            "GITHUB_REPOSITORY": "example/project",
+            "NEW_URL": "https://example.invalid/new.tar.gz",
+            "NEW_SHA": "c" * 64,
+            "NEW_VERSION": "2",
+        },
         capture_output=True,
         text=True,
     )
@@ -119,7 +133,94 @@ def test_formula_updates_only_matching_source_pair(tmp_path, kind):
         assert formula.read_text() == resource + source.replace(
             "https://github.com/example/project/archive/refs/tags/v1.tar.gz",
             "https://example.invalid/new.tar.gz",
-        ).replace("a" * 64, "c" * 64)
+        ).replace("a" * 64, "c" * 64).replace('version "1"', 'version "2"')
     else:
         assert result.returncode != 0
         assert formula.read_text() == original
+
+
+def test_version_check_explains_missing_tomllib(tmp_path):
+    # Simulate Python 3.10 on every CI interpreter without an extra runtime.
+    (tmp_path / "sitecustomize.py").write_text('import sys\nsys.modules["tomllib"] = None\n')
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check-versions.sh")],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Python 3.11 or newer" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "tag,valid",
+    [
+        ("v1.2.3", True),
+        ("v1.2.3-rc.1+build.2", True),
+        ("v1.2", False),
+        ("v01.2.3", False),
+        ("v1.2.3$(>injected)", False),
+        ('v1.2.3"', False),
+        ("v1.2.3#{injected}", False),
+    ],
+)
+def test_homebrew_metadata_validates_tag_before_download(tmp_path, tag, valid):
+    bin_path = tmp_path / "bin"
+    bin_path.mkdir()
+    for name, body in {
+        "curl": "touch downloaded source.tar.gz\n",
+        "sha256sum": 'printf "%s  source.tar.gz\\n" ' + "c" * 64 + "\n",
+    }.items():
+        command = bin_path / name
+        command.write_text("#!/bin/sh\n" + body)
+        command.chmod(0o755)
+    output = tmp_path / "output"
+    result = subprocess.run(
+        [
+            "bash",
+            "-e",
+            "-c",
+            workflow_step("publish-homebrew.yml", "Resolve version and tarball checksum"),
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PATH": str(bin_path) + os.pathsep + os.environ["PATH"],
+            "GITHUB_REF_NAME": tag,
+            "GITHUB_REPOSITORY": "example/project",
+            "GITHUB_OUTPUT": str(output),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert not (tmp_path / "injected").exists()
+    if valid:
+        assert result.returncode == 0, result.stderr
+        assert output.read_text().splitlines() == [
+            "version=" + tag[1:],
+            f"tarball=https://github.com/example/project/archive/refs/tags/{tag}.tar.gz",
+            "sha256=" + "c" * 64,
+        ]
+    else:
+        assert result.returncode != 0
+        assert "Invalid release version" in result.stderr
+        assert not output.exists()
+        assert not (tmp_path / "downloaded").exists()
+
+
+@pytest.mark.parametrize(
+    "step,bindings",
+    [
+        ("Update formula", {"NEW_URL": "tarball", "NEW_SHA": "sha256", "NEW_VERSION": "version"}),
+        ("Commit and push", {"RELEASE_VERSION": "version"}),
+    ],
+)
+def test_homebrew_outputs_are_not_interpolated_into_shell_source(step, bindings):
+    assert "${{ steps.meta.outputs." not in workflow_step("publish-homebrew.yml", step)
+    workflow = (ROOT / ".github/workflows/publish-homebrew.yml").read_text()
+    block = workflow.split(f"      - name: {step}\n", 1)[1].split("        run: |", 1)[0]
+    assert "        env:\n" in block
+    for variable, output in bindings.items():
+        assert variable + ": ${{ steps.meta.outputs." + output + " }}" in block

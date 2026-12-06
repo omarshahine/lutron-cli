@@ -27,6 +27,14 @@ jobs:
         id: meta
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          # Allow semantic release versions before downloading or exposing outputs.
+          NUMBER='(0|[1-9][0-9]*)'
+          IDENTIFIER='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          SEMVER="^${NUMBER}\.${NUMBER}\.${NUMBER}(-${IDENTIFIER}(\.${IDENTIFIER})*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+          if [[ ! "$VERSION" =~ $SEMVER ]]; then
+            echo "Invalid release version: expected a semantic version after v" >&2
+            exit 1
+          fi
           TARBALL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
           echo "Fetching $TARBALL"
           # Retry to absorb the brief delay before GitHub serves a fresh tag tarball.
@@ -51,15 +59,17 @@ jobs:
           path: tap
 
       - name: Update formula
+        env:
+          NEW_URL: ${{ steps.meta.outputs.tarball }}
+          NEW_SHA: ${{ steps.meta.outputs.sha256 }}
+          NEW_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           cd tap
           FILE="${FORMULA_PATH}"
-          NEW_URL="${{ steps.meta.outputs.tarball }}"
-          NEW_SHA="${{ steps.meta.outputs.sha256 }}"
 
           # Validate and replace the source URL/checksum pair in one write.
-          export FILE NEW_URL NEW_SHA
+          export FILE NEW_URL NEW_SHA NEW_VERSION
           python3 -c '
           import os
           import re
@@ -71,6 +81,8 @@ jobs:
           pattern = (
               r"(?m)^(?P<indent>[ \t]*)url \"https://github.com/" + repository
               + r"/archive/refs/tags/v[^\"\r\n]+\.tar\.gz\"[ \t]*\n"
+              + r"(?P<gap>(?:[ \t]*(?:#[^\r\n]*)?\n|"
+              + r"(?P=indent)version \"[^\"\r\n]+\"[ \t]*\n)*)"
               + r"(?P=indent)sha256 \"[0-9a-f]{64}\""
           )
           matches = list(re.finditer(pattern, text))
@@ -78,9 +90,14 @@ jobs:
               raise SystemExit(f"Expected one source URL/checksum pair in {path}, got {len(matches)}")
           match = matches[0]
           indent = match["indent"]
+          gap = re.sub(
+              r"(?m)^(?P<indent>[ \t]*)version \"[^\"\r\n]+\"",
+              lambda line: line["indent"] + "version \"" + os.environ["NEW_VERSION"] + "\"",
+              match["gap"],
+          )
           replacement = (
               indent + "url \"" + os.environ["NEW_URL"] + "\"\n"
-              + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
+              + gap + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
           )
           path.write_text(text[:match.start()] + replacement + text[match.end():])
           '
@@ -89,6 +106,8 @@ jobs:
           grep -nE 'url |sha256 ' "$FILE" | head -4
 
       - name: Commit and push
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           cd tap
           if git diff --quiet -- "${FORMULA_PATH}"; then
@@ -98,5 +117,5 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "${FORMULA_PATH}"
-          git commit -m "findmy-cli: update to v${{ steps.meta.outputs.version }}"
+          git commit -m "findmy-cli: update to v${RELEASE_VERSION}"
           git push
