@@ -118,6 +118,7 @@ def test_formula_updates_only_matching_source_pair(tmp_path, kind, gap):
         "${{ steps.meta.outputs.tarball }}", "https://example.invalid/new.tar.gz"
     )
     script = script.replace("${{ steps.meta.outputs.sha256 }}", "c" * 64)
+    script = script.replace("${{ steps.meta.outputs.version }}", "2")
     result = subprocess.run(
         ["bash", "-c", script],
         cwd=tmp_path,
@@ -130,7 +131,7 @@ def test_formula_updates_only_matching_source_pair(tmp_path, kind, gap):
         assert formula.read_text() == resource + source.replace(
             "https://github.com/example/project/archive/refs/tags/v1.tar.gz",
             "https://example.invalid/new.tar.gz",
-        ).replace("a" * 64, "c" * 64)
+        ).replace("a" * 64, "c" * 64).replace('version "1"', 'version "2"')
     else:
         assert result.returncode != 0
         assert formula.read_text() == original

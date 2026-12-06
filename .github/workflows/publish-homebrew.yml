@@ -57,9 +57,10 @@ jobs:
           FILE="${FORMULA_PATH}"
           NEW_URL="${{ steps.meta.outputs.tarball }}"
           NEW_SHA="${{ steps.meta.outputs.sha256 }}"
+          NEW_VERSION="${{ steps.meta.outputs.version }}"
 
           # Validate and replace the source URL/checksum pair in one write.
-          export FILE NEW_URL NEW_SHA
+          export FILE NEW_URL NEW_SHA NEW_VERSION
           python3 -c '
           import os
           import re
@@ -80,9 +81,14 @@ jobs:
               raise SystemExit(f"Expected one source URL/checksum pair in {path}, got {len(matches)}")
           match = matches[0]
           indent = match["indent"]
+          gap = re.sub(
+              r"(?m)^(?P<indent>[ \t]*)version \"[^\"\r\n]+\"",
+              lambda line: line["indent"] + "version \"" + os.environ["NEW_VERSION"] + "\"",
+              match["gap"],
+          )
           replacement = (
               indent + "url \"" + os.environ["NEW_URL"] + "\"\n"
-              + match["gap"] + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
+              + gap + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
           )
           path.write_text(text[:match.start()] + replacement + text[match.end():])
           '
