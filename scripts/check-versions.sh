@@ -12,7 +12,10 @@ extract_version() {
   python3 -c '
 import json
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.exit("error: check-versions.sh requires Python 3.11 or newer (tomllib).")
 
 path = sys.argv[1]
 try:

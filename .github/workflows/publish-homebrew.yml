@@ -71,6 +71,8 @@ jobs:
           pattern = (
               r"(?m)^(?P<indent>[ \t]*)url \"https://github.com/" + repository
               + r"/archive/refs/tags/v[^\"\r\n]+\.tar\.gz\"[ \t]*\n"
+              + r"(?P<gap>(?:[ \t]*(?:#[^\r\n]*)?\n|"
+              + r"(?P=indent)version \"[^\"\r\n]+\"[ \t]*\n)*)"
               + r"(?P=indent)sha256 \"[0-9a-f]{64}\""
           )
           matches = list(re.finditer(pattern, text))
@@ -80,7 +82,7 @@ jobs:
           indent = match["indent"]
           replacement = (
               indent + "url \"" + os.environ["NEW_URL"] + "\"\n"
-              + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
+              + match["gap"] + indent + "sha256 \"" + os.environ["NEW_SHA"] + "\""
           )
           path.write_text(text[:match.start()] + replacement + text[match.end():])
           '

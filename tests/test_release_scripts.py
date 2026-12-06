@@ -91,11 +91,22 @@ def test_changelog_delimiter_does_not_collide(tmp_path):
     assert lines[1:-1] == ["EOF"]
 
 
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "",
+        "\n",
+        "  # Source checksum\n",
+        '  version "1"\n',
+        '\n  # Source metadata\n  version "1"\n\n',
+    ],
+)
 @pytest.mark.parametrize("kind", ["valid", "missing", "duplicate"])
-def test_formula_updates_only_matching_source_pair(tmp_path, kind):
+def test_formula_updates_only_matching_source_pair(tmp_path, kind, gap):
     tap = tmp_path / "tap"
     tap.mkdir()
     source = '  url "https://github.com/example/project/archive/refs/tags/v1.tar.gz"\n'
+    source += gap
     source += '  sha256 "' + "a" * 64 + '"\n'
     resource = '  resource "dependency" do\n    url "https://example.invalid/dependency.tar.gz"\n'
     resource += '    sha256 "' + "b" * 64 + '"\n  end\n'
@@ -123,3 +134,18 @@ def test_formula_updates_only_matching_source_pair(tmp_path, kind):
     else:
         assert result.returncode != 0
         assert formula.read_text() == original
+
+
+def test_version_check_explains_missing_tomllib(tmp_path):
+    # Simulate Python 3.10 on every CI interpreter without an extra runtime.
+    (tmp_path / "sitecustomize.py").write_text('import sys\nsys.modules["tomllib"] = None\n')
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/check-versions.sh")],
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "Python 3.11 or newer" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stdout == ""
